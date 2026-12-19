@@ -1032,6 +1032,29 @@
         : ["弱い", "弱い", "普通", "強い", "とても強い"][score] + "（" + pass.length + "文字）";
     }
 
+    async function ghErrorDetail(res) {
+      try {
+        const data = await res.clone().json();
+        return data && data.message ? "（" + data.message + "）" : "";
+      } catch (e) { return ""; }
+    }
+
+    // 保存前にトークンが対象リポジトリへ書き込めるか確認する
+    async function verifyToken(token) {
+      const res = await fetch(
+        `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}`,
+        { headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" },
+          cache: "no-store" });
+      if (!res.ok) {
+        throw new Error("トークン確認エラー HTTP " + res.status + await ghErrorDetail(res) +
+          "。トークンの対象リポジトリにYouTubeが含まれているか確認してください。");
+      }
+      const data = await res.json();
+      if (!data.permissions || !data.permissions.push) {
+        throw new Error("このトークンでは書き込めません。Contents権限を「Read and write」にして、対象リポジトリにYouTubeを選んでください。");
+      }
+    }
+
     // GitHub Contents API。競合(409/422)時は最新shaを取り直して1回だけ再試行する。
     async function ghGetFile(path, token) {
       const res = await fetch(
@@ -1039,7 +1062,7 @@
         { headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" },
           cache: "no-store" });
       if (res.status === 404) return null;
-      if (!res.ok) throw new Error("GitHub取得エラー HTTP " + res.status);
+      if (!res.ok) throw new Error("GitHub取得エラー HTTP " + res.status + await ghErrorDetail(res));
       return res.json();
     }
 
@@ -1061,7 +1084,7 @@
         const res = await ghPutFile(path, text, message, token, current ? current.sha : null);
         if (res.ok) return;
         if ((res.status === 409 || res.status === 422) && attempt === 0) continue;
-        throw new Error("GitHub保存エラー HTTP " + res.status);
+        throw new Error("GitHub保存エラー HTTP " + res.status + await ghErrorDetail(res));
       }
     }
 
@@ -1076,7 +1099,7 @@
         const res = await ghPutFile(LIST_PATH, text, message, ghToken, current ? current.sha : null);
         if (res.ok) { applyVideoData(next); armAutoLock(); return; }
         if ((res.status === 409 || res.status === 422) && attempt === 0) continue;
-        throw new Error("GitHub保存エラー HTTP " + res.status);
+        throw new Error("GitHub保存エラー HTTP " + res.status + await ghErrorDetail(res));
       }
     }
 
@@ -1090,6 +1113,7 @@
       const btn = $("setupKeyBtn");
       btn.disabled = true;
       try {
+        await verifyToken(token);
         const blob = await encryptToken(token, pass);
         await commitFile(KEY_PATH, JSON.stringify(blob, null, 2) + "\n",
           "暗号化した鍵を更新", token);
