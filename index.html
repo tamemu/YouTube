@@ -59,10 +59,12 @@
       position: relative;
       background: var(--thumb-bg);
       border: 1px solid var(--thumb-border);
-      padding-top: 56.25%;
+      aspect-ratio: 16 / 9;
       cursor: pointer;
       overflow: hidden;
       border-radius: 8px;
+      /* 操作ツールの大きさをセル幅に連動させる */
+      container-type: inline-size;
     }
 
     .video-thumb img,
@@ -72,6 +74,56 @@
       width: 100%;
       height: 100%;
       border: 0;
+      display: block;
+    }
+
+    /* hqdefaultは4:3(黒帯入り)なので、16:9セルに歪ませず切り取る */
+    .video-thumb img { object-fit: cover; }
+
+    .thumb-title {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 5;
+      padding: 14px 8px 6px;
+      font-size: clamp(10px, 4.2cqw, 15px);
+      line-height: 1.35;
+      color: #fff;
+      background: linear-gradient(transparent, rgba(0,0,0,0.82));
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      pointer-events: none;
+      text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+    }
+
+    #sheetStatus {
+      display: none;
+      position: fixed;
+      top: 8px;
+      left: 8px;
+      z-index: 1000;
+      max-width: min(78vw, 420px);
+      background: #3a2323;
+      border: 1px solid #8a4a4a;
+      color: #ffd9d9;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 13px;
+      align-items: center;
+      gap: 8px;
+    }
+    #sheetStatus.show { display: flex; }
+    #sheetStatus button {
+      flex: 0 0 auto;
+      border: 1px solid #d98a8a;
+      background: transparent;
+      color: #fff;
+      border-radius: 8px;
+      padding: 5px 10px;
+      cursor: pointer;
     }
 
     .remove-btn,
@@ -81,11 +133,11 @@
       border: none;
       color: #fff;
       cursor: pointer;
-      font-size: var(--ctrl-font);
+      font-size: clamp(9px, 4cqw, 16px);
       line-height: 1;
-      padding: var(--ctrl-pad-y) var(--ctrl-pad-x);
-      min-width: var(--ctrl-btn-size);
-      min-height: var(--ctrl-btn-size);
+      padding: clamp(1px, 0.8cqw, 4px) clamp(3px, 1.8cqw, 8px);
+      min-width: clamp(16px, 7.5cqw, 30px);
+      min-height: clamp(16px, 7.5cqw, 30px);
       border-radius: 6px;
       opacity: 0.92;
     }
@@ -102,43 +154,21 @@
     }
 
     .move-up { top: 4px; }
-    .move-down { top: calc(4px + var(--ctrl-btn-size) + 4px); }
+    .move-down { top: calc(8px + clamp(16px, 7.5cqw, 30px)); }
 
     .volume-slider {
       position: absolute;
-      left: var(--volume-left);
-      top: 6px;
-      width: var(--volume-width);
+      left: calc(8px + clamp(16px, 7.5cqw, 30px));
+      top: clamp(3px, 1.6cqw, 8px);
+      width: clamp(40px, 30cqw, 120px);
+      max-width: calc(100% - 60px);
+      height: clamp(14px, 6cqw, 24px);
       z-index: 10;
       accent-color: var(--accent);
     }
 
-    .layout-1 {
-      --ctrl-font: 13px;
-      --ctrl-pad-y: 3px;
-      --ctrl-pad-x: 7px;
-      --ctrl-btn-size: 26px;
-      --volume-width: 100px;
-      --volume-left: 46px;
-    }
 
-    .layout-2 {
-      --ctrl-font: 11px;
-      --ctrl-pad-y: 2px;
-      --ctrl-pad-x: 6px;
-      --ctrl-btn-size: 22px;
-      --volume-width: 78px;
-      --volume-left: 38px;
-    }
 
-    .layout-3 {
-      --ctrl-font: 9px;
-      --ctrl-pad-y: 1px;
-      --ctrl-pad-x: 4px;
-      --ctrl-btn-size: 18px;
-      --volume-width: 58px;
-      --volume-left: 30px;
-    }
 
     #settingsToggles {
       display: none;
@@ -326,18 +356,15 @@
         flex: 1 1 calc(33.33% - 4px);
       }
 
-      .layout-3 {
-        --ctrl-font: 8px;
-        --ctrl-pad-y: 1px;
-        --ctrl-pad-x: 3px;
-        --ctrl-btn-size: 16px;
-        --volume-width: 48px;
-        --volume-left: 26px;
-      }
     }
   </style>
 </head>
 <body>
+  <div id="sheetStatus" role="alert">
+    <span id="sheetStatusText"></span>
+    <button id="sheetRetry" type="button">再試行</button>
+  </div>
+
   <div id="settingsBar">
     <button id="settingsBtn" type="button">⚙️ 設定</button>
   </div>
@@ -416,6 +443,10 @@
     const settingsPanel = document.getElementById("settingsPanel");
     const closeSettingsBtn = document.getElementById("closeSettings");
     let videoData = [];
+    const pendingPlayers = [];
+    window.onYouTubeIframeAPIReady = () => {
+      pendingPlayers.splice(0).forEach(fn => fn());
+    };
 
     function extractVideoID(url) {
       if (!url) return null;
@@ -434,19 +465,78 @@
       return /^[A-Za-z0-9_-]{11}$/.test(url) ? url : null;
     }
 
+    // 引用符・カンマ内包・改行内包に対応したCSVパーサ
+    function parseCSV(text) {
+      const rows = [];
+      let row = [], field = "", inQuotes = false;
+      const src = text.replace(/^\uFEFF/, "");
+      for (let i = 0; i < src.length; i++) {
+        const c = src[i];
+        if (inQuotes) {
+          if (c === '"') {
+            if (src[i + 1] === '"') { field += '"'; i++; }
+            else inQuotes = false;
+          } else field += c;
+        } else if (c === '"') {
+          inQuotes = true;
+        } else if (c === ",") {
+          row.push(field); field = "";
+        } else if (c === "\n" || c === "\r") {
+          if (c === "\r" && src[i + 1] === "\n") i++;
+          row.push(field); field = "";
+          rows.push(row); row = [];
+        } else field += c;
+      }
+      if (field !== "" || row.length) { row.push(field); rows.push(row); }
+      return rows;
+    }
+
+    function setSheetStatus(message) {
+      const bar = document.getElementById("sheetStatus");
+      document.getElementById("sheetStatusText").textContent = message || "";
+      bar.classList.toggle("show", Boolean(message));
+    }
+
     async function loadSpreadsheet() {
       try {
         const res = await fetch(sheetUrl, { cache: "no-store" });
-        if (!res.ok) return;
+        if (!res.ok) throw new Error("HTTP " + res.status);
         const text = await res.text();
-        const lines = text.trim().split("\n").slice(1);
-        videoData = lines.map(line => {
-          const [title, main, sub, url] = line.split(",").map(v => v.replace(/"/g, "").trim());
-          return { title, main, sub, url };
-        }).filter(v => v.url);
+        videoData = parseCSV(text).slice(1)
+          .map(cols => {
+            const [title, main, sub, url] = cols.map(v => (v || "").trim());
+            return { title, main, sub, url };
+          })
+          .filter(v => v.url);
+        setSheetStatus("");
         populateModalFilters();
         filterVideosInModal();
-      } catch (_) {}
+        backfillTitles();
+      } catch (_) {
+        setSheetStatus("動画リストを取得できませんでした。通信を確認して再試行してください。");
+      }
+    }
+
+    // 保存済みサムネイルに、リスト側のタイトルを後から補う
+    function backfillTitles() {
+      document.querySelectorAll(".video-thumb").forEach(box => {
+        if (box.dataset.title) return;
+        const hit = videoData.find(v => extractVideoID(v.url) === box.dataset.videoId);
+        if (hit && hit.title) setThumbTitle(box, hit.title);
+      });
+    }
+
+    function setThumbTitle(box, title) {
+      box.dataset.title = title;
+      let el = box.querySelector(".thumb-title");
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "thumb-title";
+        box.appendChild(el);
+      }
+      el.textContent = title;
+      const img = box.querySelector("img");
+      if (img) img.alt = title;
     }
 
     function createBaseButtons(box) {
@@ -481,7 +571,7 @@
       return { close, up, down };
     }
 
-    function createThumbnail(id) {
+    function createThumbnail(id, title = "") {
       const box = document.createElement("div");
       box.className = "video-thumb";
       box.dataset.videoId = id;
@@ -490,17 +580,20 @@
       img.src = `https://img.youtube.com/vi/${id}/hqdefault.jpg`;
       img.loading = "lazy";
       img.decoding = "async";
+      img.alt = title || "";
 
       const { close, up, down } = createBaseButtons(box);
       box.append(img, close, up, down);
+      if (title) setThumbTitle(box, title);
 
       box.onclick = () => {
         if (box.querySelector("iframe")) return;
 
         const iframe = document.createElement("iframe");
-        iframe.src = `https://www.youtube.com/embed/${id}?autoplay=1&rel=0&enablejsapi=1`;
+        iframe.src = `https://www.youtube.com/embed/${id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1`;
         iframe.allow = "accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture";
         iframe.allowFullscreen = true;
+        iframe.title = box.dataset.title || "YouTube動画";
 
         const volumeSlider = document.createElement("input");
         volumeSlider.type = "range";
@@ -508,22 +601,32 @@
         volumeSlider.max = 100;
         volumeSlider.value = getSavedVolume(id);
         volumeSlider.className = "volume-slider";
+        volumeSlider.setAttribute("aria-label", "音量");
 
-        box.innerHTML = "";
-        box.append(close, up, down, iframe, volumeSlider);
+        // サムネイルとタイトルだけ外す(再生中は動画に被らない)
+        img.remove();
+        const titleEl = box.querySelector(".thumb-title");
+        if (titleEl) titleEl.remove();
+        box.append(iframe, volumeSlider);
+        box.classList.add("playing");
 
-        new YT.Player(iframe, {
-          events: {
-            onReady: event => {
-              event.target.setPlaybackRate(1);
-              event.target.setVolume(volumeSlider.value);
-              volumeSlider.oninput = () => {
+        const initPlayer = () => {
+          new YT.Player(iframe, {
+            events: {
+              onReady: event => {
+                event.target.setPlaybackRate(1);
                 event.target.setVolume(volumeSlider.value);
-                saveVolume(id, volumeSlider.value);
-              };
+                volumeSlider.oninput = () => {
+                  event.target.setVolume(volumeSlider.value);
+                  saveVolume(id, volumeSlider.value);
+                };
+              }
             }
-          }
-        });
+          });
+        };
+        // iframe_api の読み込み前にクリックされても音量が効くようにする
+        if (window.YT && YT.Player) initPlayer();
+        else pendingPlayers.push(initPlayer);
 
         saveState();
         updateThumbControlsVisibility();
@@ -555,12 +658,18 @@
     }
 
     function saveState() {
-      const ids = Array.from(document.querySelectorAll(".video-thumb")).map(b => b.dataset.videoId);
-      localStorage.setItem("videoThumbs", JSON.stringify(ids));
+      const items = Array.from(document.querySelectorAll(".video-thumb"))
+        .map(b => ({ id: b.dataset.videoId, title: b.dataset.title || "" }));
+      localStorage.setItem("videoThumbs", JSON.stringify(items));
     }
 
     function loadState() {
-      JSON.parse(localStorage.getItem("videoThumbs") || "[]").forEach(createThumbnail);
+      let items = [];
+      try { items = JSON.parse(localStorage.getItem("videoThumbs") || "[]"); } catch (_) {}
+      items.forEach(item => {
+        if (typeof item === "string") createThumbnail(item);
+        else if (item && item.id) createThumbnail(item.id, item.title || "");
+      });
     }
 
     function saveVolume(videoId, volume) {
@@ -617,18 +726,23 @@
     }
 
     function addSelectedVideosFromModal() {
-      const url = document.getElementById("modalVideoList").value;
-      addVideoByUrlFromModal(url);
+      const list = document.getElementById("modalVideoList");
+      const opt = list.selectedOptions[0];
+      addVideoByUrlFromModal(list.value, opt ? opt.textContent : "");
     }
 
-    function addVideoByUrlFromModal(inputUrl = null) {
+    function addVideoByUrlFromModal(inputUrl = null, title = "") {
       const url = inputUrl || document.getElementById("modalVideoUrl").value.trim();
       const id = extractVideoID(url);
       if (!id) {
         alert("有効なYouTubeリンクを入力してください");
         return;
       }
-      createThumbnail(id);
+      if (!title) {
+        const hit = videoData.find(v => extractVideoID(v.url) === id);
+        if (hit) title = hit.title;
+      }
+      createThumbnail(id, title);
       document.getElementById("modalVideoUrl").value = "";
       saveState();
     }
@@ -642,14 +756,26 @@
       const subSel = document.getElementById("modalSubCategory");
       const mains = [...new Set(videoData.map(v => v.main).filter(Boolean))].sort();
       const subs = [...new Set(videoData.map(v => v.sub).filter(Boolean))].sort();
-      mainSel.innerHTML = '<option value="">大分類</option>';
-      subSel.innerHTML = '<option value="">小分類</option>';
-      mains.forEach(v => mainSel.innerHTML += `<option>${v}</option>`);
-      subs.forEach(v => subSel.innerHTML += `<option>${v}</option>`);
+      const fill = (sel, label, values) => {
+        sel.innerHTML = "";
+        const head = document.createElement("option");
+        head.value = "";
+        head.textContent = label;
+        sel.appendChild(head);
+        values.forEach(v => {
+          const o = document.createElement("option");
+          o.value = v;
+          o.textContent = v;
+          sel.appendChild(o);
+        });
+      };
+      fill(mainSel, "大分類", mains);
+      fill(subSel, "小分類", subs);
     }
 
     document.addEventListener("DOMContentLoaded", () => {
       settingsBtn.addEventListener("click", toggleSettings);
+      document.getElementById("sheetRetry").addEventListener("click", loadSpreadsheet);
       closeSettingsBtn.addEventListener("click", closeSettings);
       settingsPanel.addEventListener("click", e => e.stopPropagation());
 
