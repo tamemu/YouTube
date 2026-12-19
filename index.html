@@ -308,6 +308,23 @@
       height: max(28px, env(safe-area-inset-bottom));
     }
 
+    .note { font-size: 12px; line-height: 1.6; color: #c9d4e2; margin: 0 0 8px; }
+    .note a { color: #7fc5ff; }
+    .status-line { font-size: 12px; line-height: 1.5; margin: 6px 0 0; min-height: 1.5em; }
+    .status-line.ok { color: #8fe3a8; }
+    .status-line.err { color: #ffb3b3; }
+    #lockStatus { font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+    #lockStatus.unlocked { color: #8fe3a8; }
+    .setting-row input[type="password"],
+    .setting-row input[list] { flex: 1 1 auto; }
+    #manageList { flex: 1 1 100%; width: 100%; }
+    .strength-bar {
+      height: 8px; border-radius: 4px; background: #2a2f38;
+      overflow: hidden; margin: 4px 0 2px;
+    }
+    .strength-bar > div { height: 100%; width: 0; background: #d94f4f; transition: width .2s; }
+    button:disabled { opacity: 0.5; cursor: default; }
+
     @media (max-width: 600px) {
       #settingsBtn {
         font-size: 14px;
@@ -400,6 +417,69 @@
       </div>
 
       <div class="setting-group">
+        <div class="group-title">リスト管理（リポジトリに保存）</div>
+        <div id="lockStatus">🔒 ロック中（閲覧のみ）</div>
+        <div class="setting-row" id="unlockRow">
+          <input type="password" id="unlockPass" placeholder="合言葉" autocomplete="current-password">
+          <button type="button" id="unlockBtn">解錠</button>
+        </div>
+        <div class="setting-row" id="lockRow" style="display:none">
+          <button type="button" id="lockBtn">今すぐロック</button>
+        </div>
+        <p class="note">追加・編集・削除には解錠が必要です。解錠は5分で自動ロックされ、鍵はこの端末に保存されません。</p>
+        <div class="setting-row">
+          <select id="manageList" size="5" aria-label="登録済みリスト"></select>
+        </div>
+        <div class="setting-row">
+          <button type="button" id="editSelectedBtn">選択を編集</button>
+          <button type="button" id="deleteSelectedBtn">リストから削除</button>
+        </div>
+        <div class="setting-row">
+          <input id="editUrl" placeholder="YouTubeのURL">
+          <button type="button" id="fetchTitleBtn">タイトル取得</button>
+        </div>
+        <div class="setting-row">
+          <input id="editTitle" placeholder="タイトル（表示名）">
+        </div>
+        <div class="setting-row">
+          <input id="editMain" list="mainCats" placeholder="大分類">
+          <datalist id="mainCats"></datalist>
+          <input id="editSub" list="subCats" placeholder="小分類">
+          <datalist id="subCats"></datalist>
+        </div>
+        <div class="setting-row">
+          <button type="button" id="saveVideoBtn">リストに追加</button>
+          <button type="button" id="cancelEditBtn" style="display:none">編集をやめる</button>
+        </div>
+        <p class="status-line" id="manageStatus" role="status"></p>
+      </div>
+
+      <div class="setting-group">
+        <div class="group-title">鍵の設定（初回・合言葉変更・鍵の差し替え）</div>
+        <p class="note">
+          1. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHubのトークン発行ページ</a>で
+          fine-grained token を作り、対象リポジトリは <b>YouTube</b> のみ、権限は <b>Contents: Read and write</b> のみ、有効期限を設定してください。<br>
+          2. 発行されたトークンと合言葉を下に入れると、トークンは合言葉で暗号化されてリポジトリに保存されます（平文は保存されません）。
+          以後はどの端末でも合言葉だけで解錠できます。
+        </p>
+        <div class="setting-row">
+          <input type="password" id="setupToken" placeholder="GitHubトークン" autocomplete="off">
+        </div>
+        <div class="setting-row">
+          <input type="password" id="setupPass" placeholder="合言葉（12文字以上、長め推奨）" autocomplete="new-password">
+        </div>
+        <div class="strength-bar"><div id="passStrengthFill"></div></div>
+        <p class="note" id="passStrengthText">合言葉は文章のように長くすると安全です（16文字以上推奨）。</p>
+        <div class="setting-row">
+          <input type="password" id="setupPass2" placeholder="合言葉（もう一度）" autocomplete="new-password">
+        </div>
+        <div class="setting-row">
+          <button type="button" id="setupKeyBtn">暗号化して保存</button>
+        </div>
+        <p class="status-line" id="setupStatus" role="status"></p>
+      </div>
+
+      <div class="setting-group">
         <div class="group-title">レイアウト</div>
         <div class="setting-row layout-row">
           <button type="button" onclick="applyLayoutFromModal(1)">1×1</button>
@@ -436,7 +516,19 @@
 
   <script src="https://www.youtube.com/iframe_api"></script>
   <script>
-    const sheetUrl = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTwHDe9XYtJGqxS_aEGJB7lDK-StQ4UKrrnxKALrPPmVL0aNrEyWwv1wilX-ohr1LQDYn5rvPb0EQll/pub?gid=1636424413&single=true&output=csv";
+    // リストはリポジトリ内の videos.json。書き込みはGitHub Contents API。
+    const GH_OWNER = "tamemu";
+    const GH_REPO = "YouTube";
+    const GH_BRANCH = "main";
+    const LIST_PATH = "videos.json";
+    const KEY_PATH = "key.enc.json";
+    const PBKDF2_ITERATIONS = 600000;
+    const AUTO_LOCK_MS = 5 * 60 * 1000;
+    let ghToken = null;        // 解錠中のみメモリに保持(保存しない)
+    let encryptedKey = null;   // key.enc.json の中身
+    let editingKey = null;     // 編集中エントリの動画ID
+    let autoLockTimer = null;
+    let unlockFailures = 0;
     const container = document.getElementById("container");
     const settingsBtn = document.getElementById("settingsBtn");
     const settingsToggles = document.getElementById("settingsToggles");
@@ -465,55 +557,48 @@
       return /^[A-Za-z0-9_-]{11}$/.test(url) ? url : null;
     }
 
-    // 引用符・カンマ内包・改行内包に対応したCSVパーサ
-    function parseCSV(text) {
-      const rows = [];
-      let row = [], field = "", inQuotes = false;
-      const src = text.replace(/^\uFEFF/, "");
-      for (let i = 0; i < src.length; i++) {
-        const c = src[i];
-        if (inQuotes) {
-          if (c === '"') {
-            if (src[i + 1] === '"') { field += '"'; i++; }
-            else inQuotes = false;
-          } else field += c;
-        } else if (c === '"') {
-          inQuotes = true;
-        } else if (c === ",") {
-          row.push(field); field = "";
-        } else if (c === "\n" || c === "\r") {
-          if (c === "\r" && src[i + 1] === "\n") i++;
-          row.push(field); field = "";
-          rows.push(row); row = [];
-        } else field += c;
-      }
-      if (field !== "" || row.length) { row.push(field); rows.push(row); }
-      return rows;
-    }
-
     function setSheetStatus(message) {
       const bar = document.getElementById("sheetStatus");
       document.getElementById("sheetStatusText").textContent = message || "";
       bar.classList.toggle("show", Boolean(message));
     }
 
-    async function loadSpreadsheet() {
+    function normalizeList(data) {
+      if (!Array.isArray(data)) return [];
+      return data
+        .map(v => ({
+          title: String(v.title || "").trim(),
+          main: String(v.main || "").trim(),
+          sub: String(v.sub || "").trim(),
+          url: String(v.url || "").trim()
+        }))
+        .filter(v => v.url);
+    }
+
+    function applyVideoData(data) {
+      videoData = normalizeList(data);
+      try { localStorage.setItem("videosCache", JSON.stringify(videoData)); } catch (_) {}
+      populateModalFilters();
+      filterVideosInModal();
+      populateManageList();
+      backfillTitles();
+    }
+
+    async function loadVideoList() {
       try {
-        const res = await fetch(sheetUrl, { cache: "no-store" });
+        const res = await fetch(LIST_PATH, { cache: "no-store" });
         if (!res.ok) throw new Error("HTTP " + res.status);
-        const text = await res.text();
-        videoData = parseCSV(text).slice(1)
-          .map(cols => {
-            const [title, main, sub, url] = cols.map(v => (v || "").trim());
-            return { title, main, sub, url };
-          })
-          .filter(v => v.url);
+        applyVideoData(await res.json());
         setSheetStatus("");
-        populateModalFilters();
-        filterVideosInModal();
-        backfillTitles();
       } catch (_) {
-        setSheetStatus("動画リストを取得できませんでした。通信を確認して再試行してください。");
+        let cached = null;
+        try { cached = JSON.parse(localStorage.getItem("videosCache") || "null"); } catch (_) {}
+        if (cached && cached.length) {
+          applyVideoData(cached);
+          setSheetStatus("最新のリストを取得できませんでした。前回のリストを表示しています。");
+        } else {
+          setSheetStatus("動画リストを取得できませんでした。通信を確認して再試行してください。");
+        }
       }
     }
 
@@ -771,11 +856,373 @@
       };
       fill(mainSel, "大分類", mains);
       fill(subSel, "小分類", subs);
+      const fillList = (id, values) => {
+        const dl = document.getElementById(id);
+        dl.innerHTML = "";
+        values.forEach(v => {
+          const o = document.createElement("option");
+          o.value = v;
+          dl.appendChild(o);
+        });
+      };
+      fillList("mainCats", mains);
+      fillList("subCats", subs);
+    }
+
+    function populateManageList() {
+      const sel = document.getElementById("manageList");
+      const keep = sel.value;
+      sel.innerHTML = "";
+      videoData.forEach((v, i) => {
+        const o = document.createElement("option");
+        o.value = String(i);
+        o.textContent = [v.main, v.sub].filter(Boolean).join("/") + "　" + (v.title || v.url);
+        sel.appendChild(o);
+      });
+      if (keep) sel.value = keep;
+    }
+
+    // ---- ここからリスト管理・鍵まわり ----
+    const $ = id => document.getElementById(id);
+
+    function setManageStatus(msg, ok) {
+      const el = $("manageStatus");
+      el.textContent = msg || "";
+      el.className = "status-line " + (msg ? (ok ? "ok" : "err") : "");
+    }
+    function setSetupStatus(msg, ok) {
+      const el = $("setupStatus");
+      el.textContent = msg || "";
+      el.className = "status-line " + (msg ? (ok ? "ok" : "err") : "");
+    }
+
+    function bytesToBase64(bytes) {
+      let s = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      }
+      return btoa(s);
+    }
+    function base64ToBytes(b64) {
+      const s = atob(String(b64).replace(/\s/g, ""));
+      const bytes = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+      return bytes;
+    }
+    const textToBase64 = text => bytesToBase64(new TextEncoder().encode(text));
+    const base64ToText = b64 => new TextDecoder().decode(base64ToBytes(b64));
+
+    async function deriveKey(passphrase, salt, iterations) {
+      const material = await crypto.subtle.importKey(
+        "raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+      return crypto.subtle.deriveKey(
+        { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+        material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    }
+
+    async function encryptToken(token, passphrase) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await deriveKey(passphrase, salt, PBKDF2_ITERATIONS);
+      const cipher = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv }, key, new TextEncoder().encode(token));
+      return {
+        version: 1,
+        kdf: "PBKDF2-SHA256",
+        iterations: PBKDF2_ITERATIONS,
+        salt: bytesToBase64(salt),
+        iv: bytesToBase64(iv),
+        ciphertext: bytesToBase64(new Uint8Array(cipher))
+      };
+    }
+
+    async function decryptToken(blob, passphrase) {
+      const key = await deriveKey(
+        passphrase, base64ToBytes(blob.salt), Number(blob.iterations) || PBKDF2_ITERATIONS);
+      const plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: base64ToBytes(blob.iv) }, key, base64ToBytes(blob.ciphertext));
+      return new TextDecoder().decode(plain);
+    }
+
+    async function fetchEncryptedKey() {
+      try {
+        const res = await fetch(KEY_PATH, { cache: "no-store" });
+        if (!res.ok) { encryptedKey = null; return null; }
+        encryptedKey = await res.json();
+        return encryptedKey;
+      } catch (_) {
+        encryptedKey = null;
+        return null;
+      }
+    }
+
+    function updateLockUI() {
+      const unlocked = Boolean(ghToken);
+      const el = $("lockStatus");
+      el.textContent = unlocked
+        ? "🔓 解錠中（リストを編集できます）"
+        : (encryptedKey ? "🔒 ロック中（閲覧のみ）" : "🔒 鍵が未設定です（下の「鍵の設定」から）");
+      el.classList.toggle("unlocked", unlocked);
+      $("unlockRow").style.display = unlocked ? "none" : "";
+      $("lockRow").style.display = unlocked ? "" : "none";
+    }
+
+    function lockNow() {
+      ghToken = null;
+      if (autoLockTimer) { clearTimeout(autoLockTimer); autoLockTimer = null; }
+      $("unlockPass").value = "";
+      updateLockUI();
+    }
+
+    function armAutoLock() {
+      if (autoLockTimer) clearTimeout(autoLockTimer);
+      autoLockTimer = setTimeout(() => {
+        lockNow();
+        setManageStatus("自動ロックしました。編集するにはもう一度解錠してください。", true);
+      }, AUTO_LOCK_MS);
+    }
+
+    async function unlock() {
+      const pass = $("unlockPass").value;
+      if (!pass) { setManageStatus("合言葉を入力してください。"); return; }
+      if (!encryptedKey) await fetchEncryptedKey();
+      if (!encryptedKey) {
+        setManageStatus("鍵がまだ設定されていません。下の「鍵の設定」から作成してください。");
+        updateLockUI();
+        return;
+      }
+      const btn = $("unlockBtn");
+      btn.disabled = true;
+      try {
+        ghToken = await decryptToken(encryptedKey, pass);
+        unlockFailures = 0;
+        $("unlockPass").value = "";
+        armAutoLock();
+        updateLockUI();
+        setManageStatus("解錠しました。", true);
+      } catch (_) {
+        ghToken = null;
+        unlockFailures++;
+        // 総当たりを遅くするため、失敗のたびに待ち時間を延ばす
+        await new Promise(r => setTimeout(r, Math.min(1000 * unlockFailures, 10000)));
+        setManageStatus("合言葉が違うようです。");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function passphraseStrength(pass) {
+      let score = 0;
+      if (pass.length >= 12) score++;
+      if (pass.length >= 16) score++;
+      if (pass.length >= 24) score++;
+      const kinds = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter(r => r.test(pass)).length;
+      if (kinds >= 3) score++;
+      return Math.min(score, 4);
+    }
+
+    function updateStrengthMeter() {
+      const pass = $("setupPass").value;
+      const score = passphraseStrength(pass);
+      const fill = $("passStrengthFill");
+      fill.style.width = (score * 25) + "%";
+      fill.style.background = ["#d94f4f", "#d94f4f", "#e0a63f", "#7fc24f", "#3fae5a"][score];
+      $("passStrengthText").textContent = pass.length < 12
+        ? "合言葉は12文字以上にしてください。文章のように長くすると安全です（16文字以上推奨）。"
+        : ["弱い", "弱い", "普通", "強い", "とても強い"][score] + "（" + pass.length + "文字）";
+    }
+
+    // GitHub Contents API。競合(409/422)時は最新shaを取り直して1回だけ再試行する。
+    async function ghGetFile(path, token) {
+      const res = await fetch(
+        `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/contents/${path}?ref=${GH_BRANCH}`,
+        { headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" },
+          cache: "no-store" });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error("GitHub取得エラー HTTP " + res.status);
+      return res.json();
+    }
+
+    async function ghPutFile(path, text, message, token, sha) {
+      const body = { message, content: textToBase64(text), branch: GH_BRANCH };
+      if (sha) body.sha = sha;
+      return fetch(
+        `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/contents/${path}`,
+        { method: "PUT",
+          headers: { Authorization: "Bearer " + token,
+                     Accept: "application/vnd.github+json",
+                     "Content-Type": "application/json" },
+          body: JSON.stringify(body) });
+    }
+
+    async function commitFile(path, text, message, token) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const current = await ghGetFile(path, token);
+        const res = await ghPutFile(path, text, message, token, current ? current.sha : null);
+        if (res.ok) return;
+        if ((res.status === 409 || res.status === 422) && attempt === 0) continue;
+        throw new Error("GitHub保存エラー HTTP " + res.status);
+      }
+    }
+
+    // 最新リストに変更を当ててからコミットする(他端末の変更を潰さない)
+    async function commitListChange(mutator, message) {
+      if (!ghToken) throw new Error("ロック中です。先に解錠してください。");
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const current = await ghGetFile(LIST_PATH, ghToken);
+        const latest = current ? normalizeList(JSON.parse(base64ToText(current.content))) : [];
+        const next = mutator(latest.slice());
+        const text = JSON.stringify(next, null, 2) + "\n";
+        const res = await ghPutFile(LIST_PATH, text, message, ghToken, current ? current.sha : null);
+        if (res.ok) { applyVideoData(next); armAutoLock(); return; }
+        if ((res.status === 409 || res.status === 422) && attempt === 0) continue;
+        throw new Error("GitHub保存エラー HTTP " + res.status);
+      }
+    }
+
+    async function setupKey() {
+      const token = $("setupToken").value.trim();
+      const pass = $("setupPass").value;
+      const pass2 = $("setupPass2").value;
+      if (!token) { setSetupStatus("GitHubトークンを入力してください。"); return; }
+      if (pass.length < 12) { setSetupStatus("合言葉は12文字以上にしてください。"); return; }
+      if (pass !== pass2) { setSetupStatus("合言葉が2回とも同じではありません。"); return; }
+      const btn = $("setupKeyBtn");
+      btn.disabled = true;
+      try {
+        const blob = await encryptToken(token, pass);
+        await commitFile(KEY_PATH, JSON.stringify(blob, null, 2) + "\n",
+          "暗号化した鍵を更新", token);
+        encryptedKey = blob;
+        ghToken = token;
+        armAutoLock();
+        $("setupToken").value = "";
+        $("setupPass").value = "";
+        $("setupPass2").value = "";
+        updateStrengthMeter();
+        updateLockUI();
+        setSetupStatus("保存しました。このまま解錠状態です。次回からは合言葉だけで解錠できます。", true);
+      } catch (e) {
+        setSetupStatus("保存できませんでした: " + e.message +
+          "（トークンの対象リポジトリとContents権限を確認してください）");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function fetchTitle() {
+      const url = $("editUrl").value.trim();
+      const id = extractVideoID(url);
+      if (!id) { setManageStatus("有効なYouTubeリンクを入力してください。"); return; }
+      try {
+        const res = await fetch(
+          "https://www.youtube.com/oembed?url=" +
+          encodeURIComponent("https://www.youtube.com/watch?v=" + id) + "&format=json");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        if (data.title) {
+          $("editTitle").value = data.title;
+          setManageStatus("タイトルを取得しました。必要なら書き換えてください。", true);
+          return;
+        }
+        throw new Error("no title");
+      } catch (_) {
+        setManageStatus("タイトルを自動取得できませんでした。手で入力してください。");
+      }
+    }
+
+    function clearEditForm() {
+      editingKey = null;
+      $("editUrl").value = "";
+      $("editTitle").value = "";
+      $("editMain").value = "";
+      $("editSub").value = "";
+      $("saveVideoBtn").textContent = "リストに追加";
+      $("cancelEditBtn").style.display = "none";
+    }
+
+    function editSelected() {
+      const v = videoData[Number($("manageList").value)];
+      if (!v) { setManageStatus("編集する動画を選んでください。"); return; }
+      editingKey = extractVideoID(v.url);
+      $("editUrl").value = v.url;
+      $("editTitle").value = v.title;
+      $("editMain").value = v.main;
+      $("editSub").value = v.sub;
+      $("saveVideoBtn").textContent = "更新を保存";
+      $("cancelEditBtn").style.display = "";
+      setManageStatus("編集中: " + (v.title || v.url), true);
+    }
+
+    async function saveVideo() {
+      const url = $("editUrl").value.trim();
+      const id = extractVideoID(url);
+      if (!id) { setManageStatus("有効なYouTubeリンクを入力してください。"); return; }
+      const entry = {
+        title: $("editTitle").value.trim() || id,
+        main: $("editMain").value.trim(),
+        sub: $("editSub").value.trim(),
+        url: "https://www.youtube.com/watch?v=" + id
+      };
+      const btn = $("saveVideoBtn");
+      btn.disabled = true;
+      try {
+        if (editingKey) {
+          const key = editingKey;
+          await commitListChange(list => {
+            const i = list.findIndex(v => extractVideoID(v.url) === key);
+            if (i < 0) throw new Error("対象がリストに見つかりません。再読み込みしてください。");
+            list[i] = entry;
+            return list;
+          }, "リストを更新: " + entry.title);
+          setManageStatus("更新を保存しました。", true);
+        } else {
+          await commitListChange(list => {
+            if (list.some(v => extractVideoID(v.url) === id)) {
+              throw new Error("同じ動画がすでにリストにあります。");
+            }
+            list.push(entry);
+            return list;
+          }, "リストに追加: " + entry.title);
+          setManageStatus("追加しました。", true);
+        }
+        clearEditForm();
+      } catch (e) {
+        setManageStatus("保存できませんでした: " + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function deleteSelected() {
+      const v = videoData[Number($("manageList").value)];
+      if (!v) { setManageStatus("削除する動画を選んでください。"); return; }
+      if (!confirm("「" + (v.title || v.url) + "」をリストから削除しますか？")) return;
+      const key = extractVideoID(v.url);
+      try {
+        await commitListChange(
+          list => list.filter(x => extractVideoID(x.url) !== key),
+          "リストから削除: " + (v.title || v.url));
+        if (editingKey === key) clearEditForm();
+        setManageStatus("削除しました。", true);
+      } catch (e) {
+        setManageStatus("削除できませんでした: " + e.message);
+      }
     }
 
     document.addEventListener("DOMContentLoaded", () => {
       settingsBtn.addEventListener("click", toggleSettings);
-      document.getElementById("sheetRetry").addEventListener("click", loadSpreadsheet);
+      document.getElementById("sheetRetry").addEventListener("click", loadVideoList);
+      $("unlockBtn").addEventListener("click", unlock);
+      $("unlockPass").addEventListener("keydown", e => { if (e.key === "Enter") unlock(); });
+      $("lockBtn").addEventListener("click", lockNow);
+      $("setupKeyBtn").addEventListener("click", setupKey);
+      $("setupPass").addEventListener("input", updateStrengthMeter);
+      $("fetchTitleBtn").addEventListener("click", fetchTitle);
+      $("saveVideoBtn").addEventListener("click", saveVideo);
+      $("cancelEditBtn").addEventListener("click", clearEditForm);
+      $("editSelectedBtn").addEventListener("click", editSelected);
+      $("deleteSelectedBtn").addEventListener("click", deleteSelected);
       closeSettingsBtn.addEventListener("click", closeSettings);
       settingsPanel.addEventListener("click", e => e.stopPropagation());
 
@@ -797,7 +1244,8 @@
       if (localStorage.getItem("showVolume") === "0") document.getElementById("toggleVolume").checked = false;
       if (localStorage.getItem("showRemove") === "0") document.getElementById("toggleRemove").checked = false;
 
-      loadSpreadsheet();
+      loadVideoList();
+      fetchEncryptedKey().then(updateLockUI);
       loadState();
       const savedCols = Number(localStorage.getItem("gridCols") || 2);
       applyLayout(savedCols);
